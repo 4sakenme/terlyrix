@@ -16,6 +16,17 @@
 
 ---
 
+## Showcase
+
+<table>
+  <tr>
+    <td align="center"><img src="assets/showcase-1.jpg" alt="terlyrix Canvas Wallpaper & Synced Lyrics" /></td>
+    <td align="center"><img src="assets/showcase-2.jpg" alt="terlyrix HD Native Artwork & Interlude Beat Dots" /></td>
+  </tr>
+</table>
+
+---
+
 ## Features
 
 - **Standalone & MPRIS Modes:** Play any song or playlist directly from your terminal (`terlyrix "song name"` or URL), or automatically sync with Spotify, Apple Music, and browsers via MPRIS (`terlyrix`).
