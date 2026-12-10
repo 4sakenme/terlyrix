@@ -12,16 +12,94 @@ pub struct Cache {
     root: PathBuf,
 }
 
+pub struct SessionCleanupGuard(Option<PathBuf>);
+
+impl SessionCleanupGuard {
+    pub fn new(dir: Option<PathBuf>) -> Self {
+        Self(dir)
+    }
+}
+
+impl Drop for SessionCleanupGuard {
+    fn drop(&mut self) {
+        if let Some(ref dir) = self.0 {
+            let _ = fs::remove_dir_all(dir);
+        }
+    }
+}
+
 impl Cache {
     pub fn new() -> Self {
         let base = dirs::cache_dir().unwrap_or_else(|| PathBuf::from("/tmp"));
         Self::with_root(base.join("terlyrix"))
     }
 
+    pub fn ephemeral(pid: u32) -> Self {
+        Self::with_root(PathBuf::from(format!("/tmp/terlyrix_session_{pid}")))
+    }
+
     pub fn with_root(root: PathBuf) -> Self {
         let _ = fs::create_dir_all(root.join("canvas"));
         let _ = fs::create_dir_all(root.join("lyrics"));
         Self { root }
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    pub fn library_dir() -> PathBuf {
+        dirs::audio_dir()
+            .or_else(|| dirs::home_dir().map(|h| h.join("Music")))
+            .unwrap_or_else(|| PathBuf::from("/tmp"))
+            .join("terlyrix")
+    }
+
+    pub fn sanitize_filename(name: &str) -> String {
+        name.chars()
+            .map(|c| match c {
+                '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' => '_',
+                _ => c,
+            })
+            .collect::<String>()
+            .trim()
+            .to_string()
+    }
+
+    pub fn library_stem(artist: &str, title: &str) -> String {
+        let raw = if artist.trim().is_empty() {
+            title.trim().to_string()
+        } else {
+            format!("{} - {}", artist.trim(), title.trim())
+        };
+        let cleaned = Self::sanitize_filename(&raw);
+        if cleaned.is_empty() {
+            "track".to_string()
+        } else {
+            cleaned
+        }
+    }
+
+    pub fn save_track_assets_to_library(&self, artist: &str, title: &str) {
+        let lib_dir = Self::library_dir();
+        let _ = fs::create_dir_all(&lib_dir);
+        let key = Self::track_key(artist, title);
+        let stem = Self::library_stem(artist, title);
+
+        let pairs = [
+            (self.canvas_path(&key), lib_dir.join(format!("{stem}.mp4"))),
+            (self.art_path(&key), lib_dir.join(format!("{stem}.jpg"))),
+            (self.lrc_path(&key), lib_dir.join(format!("{stem}.lrc"))),
+            (
+                self.plain_lyrics_path(&key),
+                lib_dir.join(format!("{stem}.txt")),
+            ),
+        ];
+        for (src, dst) in pairs {
+            if src.is_file() && !dst.exists() {
+                let _ = fs::copy(src, dst);
+            }
+        }
     }
 
     pub fn track_key(artist: &str, title: &str) -> String {
@@ -180,5 +258,21 @@ mod tests {
         assert!(!cache.plain_lyrics_path(&key).exists());
 
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn sanitize_filename_and_session_cleanup_guard() {
+        assert_eq!(
+            Cache::sanitize_filename("Artist / Title: \"Test\"?"),
+            "Artist _ Title_ _Test__"
+        );
+        let tmp = std::env::temp_dir().join(format!("terlyrix_sess_test_{}", std::process::id()));
+        let _ = fs::create_dir_all(&tmp);
+        fs::write(tmp.join("dummy.txt"), "ok").unwrap();
+        assert!(tmp.exists());
+        {
+            let _guard = SessionCleanupGuard::new(Some(tmp.clone()));
+        }
+        assert!(!tmp.exists());
     }
 }

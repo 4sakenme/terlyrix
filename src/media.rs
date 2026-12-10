@@ -95,6 +95,8 @@ pub enum MediaCommand {
     PlayPause,
     Next,
     Previous,
+    SeekDelta(f64),
+    VolumeDelta(i32),
 }
 
 pub fn reconcile_track_state(
@@ -209,6 +211,7 @@ pub fn spawn_media_listener() -> (
                             MediaCommand::Previous => {
                                 let _ = player.previous();
                             }
+                            MediaCommand::SeekDelta(_) | MediaCommand::VolumeDelta(_) => {}
                         }
                     }
                 }

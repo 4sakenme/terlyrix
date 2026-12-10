@@ -3,10 +3,11 @@ mod canvas_fetcher;
 mod config;
 mod lyrics;
 mod media;
+mod player;
 mod renderer;
 mod ui;
 
-use crate::cache::Cache;
+use crate::cache::{Cache, SessionCleanupGuard};
 use crate::canvas_fetcher::{
     build_http_client, fetch_animated_canvas, fetch_fast_art, fetch_visual, VisualSource,
 };
@@ -93,9 +94,31 @@ async fn main() -> io::Result<()> {
 
     let mut guard = TerminalGuard::new()?;
 
-    let cache = Cache::new();
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let standalone_opts = player::parse_cli_args(&args);
+    let is_standalone = standalone_opts.is_some();
+    let keep_mode = standalone_opts.as_ref().is_some_and(|o| o.keep);
+
+    let (cache, _ephemeral_guard) = if is_standalone && !keep_mode {
+        let ep = Cache::ephemeral(std::process::id());
+        let guard = SessionCleanupGuard::new(Some(ep.root().to_path_buf()));
+        (ep, guard)
+    } else {
+        (Cache::new(), SessionCleanupGuard::new(None))
+    };
+
     let http_client = build_http_client();
-    let (mut media_rx, media_cmd_tx) = spawn_media_listener();
+    let (mut media_rx, mut loading_rx, media_cmd_tx, mut standalone_task) =
+        if let Some(opts) = standalone_opts {
+            let (trx, lrx, cmd, handle) = player::spawn_standalone_player(opts);
+            (trx, Some(lrx), cmd, Some(handle))
+        } else {
+            let (trx, cmd) = spawn_media_listener();
+            (trx, None, cmd, None)
+        };
+    let mut loading_status: Option<String> = loading_rx
+        .as_ref()
+        .and_then(|rx| rx.borrow().clone());
     let mut config = AppConfig::load();
 
     let term_area = guard.terminal.get_frame().area();
@@ -119,6 +142,7 @@ async fn main() -> io::Result<()> {
     let mut hd_protocol: Option<StatefulProtocol> = None;
 
     let mut cascade = SpringCascade::default();
+    let mut standalone_volume: i32 = 100;
     let mut toast: Option<(String, Instant)> = None;
     let mut pending_resize: Option<(u16, u16, Instant)> = None;
     let mut transition: Option<TransitionState> = None;
@@ -234,6 +258,38 @@ async fn main() -> io::Result<()> {
                             }
                             KeyCode::Char('p') => {
                                 let _ = media_cmd_tx.send(MediaCommand::Previous);
+                            }
+                            KeyCode::Left => {
+                                if is_standalone {
+                                    let _ = media_cmd_tx.send(MediaCommand::SeekDelta(-5.0));
+                                    toast = Some(("Seek -5s".into(), Instant::now()));
+                                }
+                            }
+                            KeyCode::Right => {
+                                if is_standalone {
+                                    let _ = media_cmd_tx.send(MediaCommand::SeekDelta(5.0));
+                                    toast = Some(("Seek +5s".into(), Instant::now()));
+                                }
+                            }
+                            KeyCode::Up => {
+                                if is_standalone {
+                                    standalone_volume = (standalone_volume + 5).min(150);
+                                    let _ = media_cmd_tx.send(MediaCommand::VolumeDelta(5));
+                                    toast = Some((
+                                        format!("Volume: {standalone_volume}%"),
+                                        Instant::now(),
+                                    ));
+                                }
+                            }
+                            KeyCode::Down => {
+                                if is_standalone {
+                                    standalone_volume = (standalone_volume - 5).max(0);
+                                    let _ = media_cmd_tx.send(MediaCommand::VolumeDelta(-5));
+                                    toast = Some((
+                                        format!("Volume: {standalone_volume}%"),
+                                        Instant::now(),
+                                    ));
+                                }
                             }
                             KeyCode::Char('a') => {
                                 config.show_artwork_card = !config.show_artwork_card;
@@ -394,6 +450,12 @@ async fn main() -> io::Result<()> {
             }
         }
 
+        if let Some(ref mut lrx) = loading_rx {
+            if lrx.has_changed().unwrap_or(false) {
+                loading_status = lrx.borrow_and_update().clone();
+            }
+        }
+
         if media_rx.has_changed().unwrap_or(false) {
             let next_track = media_rx.borrow_and_update().clone();
             let track_changed = match (&current_track, &next_track) {
@@ -529,6 +591,11 @@ async fn main() -> io::Result<()> {
                     continue;
                 }
                 current_visual = vis;
+                if keep_mode {
+                    if let Some(ref tr) = current_track {
+                        cache.save_track_assets_to_library(&tr.artist, &tr.title);
+                    }
+                }
                 restart_decoder(
                     current_gen_id,
                     &current_visual,
@@ -554,6 +621,11 @@ async fn main() -> io::Result<()> {
                     cascade.reset(0, 0.0);
                 }
                 current_lyrics = lyr;
+                if keep_mode {
+                    if let Some(ref tr) = current_track {
+                        cache.save_track_assets_to_library(&tr.artist, &tr.title);
+                    }
+                }
             }
         }
 
@@ -606,8 +678,13 @@ async fn main() -> io::Result<()> {
         let (active_lyric_idx, active_progress, interlude_countdown) =
             match (&current_track, &current_lyrics) {
                 (Some(track), LyricsData::Synced(lines)) => {
+                    let effective_offset_ms = if is_standalone && config.sync_offset_ms == -150 {
+                        0
+                    } else {
+                        config.sync_offset_ms
+                    };
                     let effective_pos =
-                        track.current_position() + (config.sync_offset_ms as f64 / 1000.0);
+                        track.current_position() + (effective_offset_ms as f64 / 1000.0);
                     let idx = active_line_index(lines, effective_pos);
                     let prog = idx
                         .map(|i| line_progress(lines, i, effective_pos, track.duration_secs))
@@ -665,6 +742,7 @@ async fn main() -> io::Result<()> {
                 active_lyric_idx,
                 active_progress,
                 interlude_countdown,
+                loading_status: loading_status.as_deref(),
                 toast: toast_ref,
                 modal,
             };
@@ -685,6 +763,9 @@ async fn main() -> io::Result<()> {
         h.abort();
     }
     if let Some(h) = prefetch_task.take() {
+        h.abort();
+    }
+    if let Some(h) = standalone_task.take() {
         h.abort();
     }
 

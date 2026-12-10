@@ -88,6 +88,7 @@ pub struct AppViewState<'a> {
     pub active_lyric_idx: Option<usize>,
     pub active_progress: f32,
     pub interlude_countdown: Option<f32>,
+    pub loading_status: Option<&'a str>,
     pub toast: Option<&'a str>,
     pub modal: ActiveModal,
 }
@@ -425,7 +426,19 @@ pub fn render_ui(
     }
 
     // Layer 1: Foreground Artwork Card (if enabled) + Lyrics/UI Panel
-    if state.config.show_artwork_card {
+    if state.track.is_none() {
+        if let Some(loading_msg) = state.loading_status {
+            render_loading_screen(f, area, loading_msg, state.tick_count, accent);
+        } else {
+            let centered_panel = Rect::new(
+                area.x + 2,
+                area.y,
+                area.width.saturating_sub(4),
+                area.height,
+            );
+            render_right_panel(f, centered_panel, area, state, &scaled_palette, anim_t, accent);
+        }
+    } else if state.config.show_artwork_card {
         render_left_canvas(
             f,
             media_outer,
@@ -795,6 +808,33 @@ fn sample_mesh_rgb(
 }
 
 #[allow(clippy::too_many_arguments)]
+fn render_loading_screen(
+    f: &mut Frame,
+    area: Rect,
+    msg: &str,
+    tick_count: u64,
+    accent: Color,
+) {
+    let spinner = CYBER_GLYPHS[((tick_count as usize) / 3) % CYBER_GLYPHS.len()];
+    let mid_y = area.y + area.height / 2;
+    let box_rect = Rect::new(area.x, mid_y.saturating_sub(2), area.width, 4.min(area.height));
+    let lines = vec![
+        Line::from(Span::styled(
+            "terlyrix",
+            Style::default().fg(accent).add_modifier(Modifier::BOLD),
+        )),
+        Line::from(""),
+        Line::from(vec![
+            Span::styled(
+                format!("{spinner} "),
+                Style::default().fg(accent).add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(msg, Style::default().fg(Color::White)),
+        ]),
+    ];
+    f.render_widget(Paragraph::new(lines).alignment(Alignment::Center), box_rect);
+}
+
 fn render_left_canvas(
     f: &mut Frame,
     outer_area: Rect,
@@ -1595,7 +1635,7 @@ fn render_toast(f: &mut Frame, area: Rect, msg: &str, accent: Color) {
 }
 
 fn render_help_modal(f: &mut Frame, area: Rect, accent: Color) {
-    let modal = centered_rect(66, 19, area);
+    let modal = centered_rect(66, 21, area);
     f.render_widget(Clear, modal);
 
     let block = Block::default()
@@ -1626,8 +1666,10 @@ fn render_help_modal(f: &mut Frame, area: Rect, accent: Color) {
 
     let lines = vec![
         cat("Playback"),
-        row("Space", "Play / Pause via MPRIS"),
-        row("n / p", "Next / Previous track"),
+        row("Space", "Play / Pause"),
+        row("n / p", "Next / Previous track (MPRIS / Playlist)"),
+        row("← / →", "Seek -5s / +5s (Standalone mpv)"),
+        row("↑ / ↓", "Volume +5% / -5% (Standalone mpv)"),
         Line::from(""),
         cat("Visuals"),
         row("a", "Toggle Artwork Card (On / Off)"),

@@ -26,3 +26,7 @@ echo "Installed ${BIN_NAME} to ${INSTALL_DIR}/${BIN_NAME}"
 if ! command -v ffmpeg >/dev/null 2>&1; then
   echo "Warning: 'ffmpeg' was not found in PATH. Install it (e.g. 'sudo pacman -S ffmpeg' or 'sudo apt install ffmpeg') for Animated Canvas support."
 fi
+
+if ! command -v yt-dlp >/dev/null 2>&1 || ! command -v mpv >/dev/null 2>&1; then
+  echo "Tip: Install 'yt-dlp' and 'mpv' to use standalone playback mode ('terlyrix \"song name\"')."
+fi

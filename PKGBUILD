@@ -7,6 +7,10 @@ arch=('x86_64')
 url="https://github.com/4sakenme/terlyrix"
 license=('MIT')
 depends=('ffmpeg' 'dbus' 'sqlite')
+optdepends=(
+  'yt-dlp: standalone search & audio streaming'
+  'mpv: standalone audio playback via IPC'
+)
 makedepends=('cargo' 'pkgconf')
 source=("$pkgname-$pkgver.tar.gz::https://github.com/4sakenme/terlyrix/archive/refs/tags/v$pkgver.tar.gz")
 sha256sums=('SKIP')
